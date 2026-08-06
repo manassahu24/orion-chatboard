@@ -1,0 +1,94 @@
+# Orion AI - Docker Compose Configuration
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: orion-postgres
+    environment:
+      POSTGRES_DB: orion_ai
+      POSTGRES_USER: orion
+      POSTGRES_PASSWORD: orion_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - orion-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orion -d orion_ai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: orion-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - orion-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:6333/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: orion-backend
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://orion:orion_pass@postgres:5432/orion_ai
+      - DATABASE_URL_SYNC=postgresql+psycopg2://orion:orion_pass@postgres:5432/orion_ai
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-pro}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-models/embedding-001}
+      - SECRET_KEY=${SECRET_KEY:-orion-ai-secret-key-change-in-production}
+      - DEBUG=${DEBUG:-False}
+      - CORS_ORIGINS=["http://localhost:3000", "http://frontend:3000"]
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    networks:
+      - orion-network
+    restart: unless-stopped
+
+  # Next.js Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: orion-frontend
+    environment:
+      - NEXT_PUBLIC_API_URL=http://backend:8000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - orion-network
+    restart: unless-stopped
+
+networks:
+  orion-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  qdrant_data:
